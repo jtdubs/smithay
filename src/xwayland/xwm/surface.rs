@@ -2172,7 +2172,11 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             WmInputModel::None => return,
             WmInputModel::Passive => (true, false),
             WmInputModel::LocallyActive => (true, true),
-            WmInputModel::GloballyActive => (false, true),
+            // Wayland has already transferred keyboard focus to this X11 surface; call
+            // set_input_focus before WM_TAKE_FOCUS so clients that ignore WM_TAKE_FOCUS
+            // (e.g. Wine/Proton games) still receive keyboard input while compliant clients
+            // can still redirect focus to a subwindow using the subsequent SERVERTIME timestamp.
+            WmInputModel::GloballyActive => (true, true),
         };
 
         if let Some(release) = &self.focus_release {
