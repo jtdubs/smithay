@@ -2146,6 +2146,26 @@ impl IsAlive for X11Surface {
     }
 }
 
+impl X11Surface {
+    /// Query the X11 server's current 32-bit `Timestamp` via the XSYNC `SERVERTIME` counter.
+    ///
+    /// Falls back to [`x11rb::CURRENT_TIME`] if XSYNC `SERVERTIME` is unavailable or the query fails.
+    fn query_server_time(&self, conn: &RustConnection) -> u32 {
+        let Some(servertime_counter) = self.servertime_counter else {
+            return x11rb::CURRENT_TIME;
+        };
+
+        conn.sync_query_counter(servertime_counter)
+            .ok()
+            .and_then(|cookie| cookie.reply_unchecked().ok().flatten())
+            .map(|reply| match reply.counter_value.lo {
+                x11rb::CURRENT_TIME => 1,
+                ts => ts,
+            })
+            .unwrap_or(x11rb::CURRENT_TIME)
+    }
+}
+
 impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
     fn enter(&self, seat: &Seat<D>, data: &mut D, keys: Vec<KeysymHandle<'_>>, serial: Serial) {
         let (set_input_focus, send_take_focus) = match self.input_model() {
@@ -2167,11 +2187,14 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
             }
 
             if send_take_focus {
+                // ICCCM §4.1.7 requires a valid server timestamp (not CurrentTime/0) in
+                // WM_TAKE_FOCUS; clients such as Wine reject WM_TAKE_FOCUS with timestamp 0.
+                let timestamp = self.query_server_time(&conn);
                 let event = ClientMessageEvent::new(
                     32,
                     self.window,
                     self.atoms.WM_PROTOCOLS,
-                    [self.atoms.WM_TAKE_FOCUS, x11rb::CURRENT_TIME, 0, 0, 0],
+                    [self.atoms.WM_TAKE_FOCUS, timestamp, 0, 0, 0],
                 );
                 if let Err(err) = conn.send_event(false, self.window, EventMask::NO_EVENT, event) {
                     warn!(
@@ -2179,7 +2202,6 @@ impl<D: SeatHandler + 'static> KeyboardTarget<D> for X11Surface {
                         self.window, err
                     );
                 }
-                let _ = conn.flush();
             }
 
             let _ = conn.flush();
